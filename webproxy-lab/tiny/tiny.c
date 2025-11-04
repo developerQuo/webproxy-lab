@@ -16,6 +16,7 @@ void get_filetype(char* filename, char* filetype);
 void serve_dynamic(int fd, char* filename, char* cgiargs);
 void clienterror(int fd, char* cause, char* errnum, char* shortmsg,
                  char* longmsg);
+void echo(int connfd);
 
 int main(int argc, char** argv) {
   int listenfd, connfd;
@@ -43,6 +44,7 @@ int main(int argc, char** argv) {
 }
 
 void doit(int fd) {
+  size_t n;
   int is_static;
   struct stat sbuf;
   char buf[MAXLINE], method[MAXLINE], uri[MAXLINE], version[MAXLINE];
@@ -51,7 +53,7 @@ void doit(int fd) {
 
   /* Read request line and headers */
   Rio_readinitb(&rio, fd);
-  Rio_readlineb(&rio, buf, MAXLINE);
+  n = Rio_readlineb(&rio, buf, MAXLINE);
   printf("Request headers:\n");
   printf("%s", buf);
   sscanf(buf, "%s %s %s", method, uri, version);
@@ -60,6 +62,7 @@ void doit(int fd) {
                 "Tiny does not implement this method");
     return;
   }
+  Rio_writen(rio.rio_fd, buf, n);
   read_requesthdrs(&rio);
 
   /* Parse URI from GET request */
@@ -116,10 +119,12 @@ void clienterror(int fd, char* cause, char* errnum, char* shortmsg,
 /* 요청 헤더 처리 */
 void read_requesthdrs(rio_t* rp) {
   char buf[MAXLINE];
+  size_t n;
 
   Rio_readlineb(rp, buf, MAXLINE);
   while (strcmp(buf, "\r\n")) {
-    Rio_readlineb(rp, buf, MAXLINE);
+    n = Rio_readlineb(rp, buf, MAXLINE);
+    Rio_writen(rp->rio_fd, buf, n);
     printf("%s", buf);
   }
   return;
@@ -133,7 +138,7 @@ int parse_uri(char* uri, char* filename, char* cgiargs) {
     strcpy(cgiargs, "");
     strcpy(filename, ".");
     strcat(filename, uri);
-    if (uri[strlen(uri) - 1] == '/') strcat(filename, "home,html");
+    if (uri[strlen(uri) - 1] == '/') strcat(filename, "home.html");
     return 1;
   }
   /* Dynamic content */
