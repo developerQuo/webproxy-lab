@@ -16,7 +16,6 @@ void get_filetype(char* filename, char* filetype);
 void serve_dynamic(int fd, char* filename, char* cgiargs);
 void clienterror(int fd, char* cause, char* errnum, char* shortmsg,
                  char* longmsg);
-void echo(int connfd);
 
 int main(int argc, char** argv) {
   int listenfd, connfd;
@@ -44,7 +43,6 @@ int main(int argc, char** argv) {
 }
 
 void doit(int fd) {
-  size_t n;
   int is_static;
   struct stat sbuf;
   char buf[MAXLINE], method[MAXLINE], uri[MAXLINE], version[MAXLINE];
@@ -53,17 +51,17 @@ void doit(int fd) {
 
   /* Read request line and headers */
   Rio_readinitb(&rio, fd);
-  n = Rio_readlineb(&rio, buf, MAXLINE);
+  Rio_readlineb(&rio, buf, MAXLINE);
   printf("Request headers:\n");
   printf("%s", buf);
   sscanf(buf, "%s %s %s", method, uri, version);
-  if (strcasecmp(method, "GET")) {
+  if (strcasecmp(method, "GET") && strcasecmp(method, "HEAD")) {
     clienterror(fd, method, "501", "Not implemented",
                 "Tiny does not implement this method");
     return;
   }
-  Rio_writen(rio.rio_fd, buf, n);
   read_requesthdrs(&rio);
+  printf("Client browser used HTTP version: %s\n", version);
 
   /* Parse URI from GET request */
   is_static = parse_uri(uri, filename, cgiargs);
@@ -80,6 +78,8 @@ void doit(int fd) {
       return;
     }
     serve_static(fd, filename, sbuf.st_size);
+
+    if (!strcasecmp(method, "HEAD")) return;
   } else { /* Serve dynamic content */
     if (!(S_ISREG(sbuf.st_mode)) || !(S_IXUSR & sbuf.st_mode)) {
       clienterror(fd, filename, "403", "Forbidden",
@@ -119,12 +119,10 @@ void clienterror(int fd, char* cause, char* errnum, char* shortmsg,
 /* 요청 헤더 처리 */
 void read_requesthdrs(rio_t* rp) {
   char buf[MAXLINE];
-  size_t n;
 
   Rio_readlineb(rp, buf, MAXLINE);
   while (strcmp(buf, "\r\n")) {
-    n = Rio_readlineb(rp, buf, MAXLINE);
-    Rio_writen(rp->rio_fd, buf, n);
+    Rio_readlineb(rp, buf, MAXLINE);
     printf("%s", buf);
   }
   return;
@@ -188,6 +186,8 @@ void get_filetype(char* filename, char* filetype) {
     strcpy(filetype, "image/png");
   else if (strstr(filename, ".jpg"))
     strcpy(filetype, "image/jpeg");
+  else if (strstr(filename, ".mpg") || strstr(filename, ".mpeg"))
+    strcpy(filetype, "video/mpeg");
   else
     strcpy(filetype, "text/plain");
 }
