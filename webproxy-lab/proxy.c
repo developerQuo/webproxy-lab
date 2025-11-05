@@ -1,9 +1,12 @@
+#include <pthread.h>
 #include <stdio.h>
+#include <string.h>
+#include <time.h>
 
 #include "csapp.h"
 
-void evict_lru();
-void read_cache(char* uri, char* buf);
+int evict_lru();
+int read_cache(char* uri, char* buf);
 void write_cache(char* uri, char* obj, int size);
 void* thread(void* vargp);
 void doit(int fd);
@@ -16,6 +19,8 @@ void client_error(int fd, char* cause, char* errnum, char* shortmsg,
 /* Recommended max cache and object sizes */
 #define MAX_CACHE_SIZE 1049000  // 넘어가면 캐시 정리
 #define MAX_OBJECT_SIZE 102400  // 넘어가는 콘텐츠는 캐시 대상 x
+
+#define CACHE_BLOCK_COUNT 10  // 1MB 캐싱
 
 /* You won't lose style points for including this long line in your code */
 static const char* user_agent_hdr =
@@ -57,6 +62,8 @@ int main(int argc, char** argv) {
   }
 
   listenfd = Open_listenfd(argv[1]);
+
+  cache_init();
 
   while (1) {
     // 연결 요청 받기
@@ -103,8 +110,15 @@ void doit(int client_fd) {
   // 구현의 복잡성을 줄이기 위해 HTTP 버전 1.0으로 고정
   sprintf(request_buf, "%s %s %s\r\n", client_method, client_path, "HTTP/1.0");
 
+  // 캐시되었는지 확인
+  char cache_buf[MAX_OBJECT_SIZE];
+  int cache_size = read_cache(client_uri, cache_buf);
+  if (cache_size > 0) {
+    Rio_writen(client_fd, cache_buf, cache_size);
+    return;  // 캐시로 응답
+  }
+
   /* server로 포워딩 */
-  char server_port[10];
   int server_fd = Open_clientfd(client_hostname, client_port);
   if (server_fd < 0) {
     client_error(client_fd, client_method, "502", "Bad Gateway",
@@ -120,50 +134,27 @@ void doit(int client_fd) {
                    client_port);  // 나머지 헤더 전송
 
   /* 응답을 client로 포워딩 */
+  cache_size = 0;
+  int is_cacheable = 1;
   ssize_t n;
-  while ((n = Rio_readlineb(&server_rio, request_buf, MAXLINE)) > 0)
+  while ((n = Rio_readnb(&server_rio, request_buf, MAXLINE)) > 0) {
     Rio_writen(client_fd, request_buf, n);
 
-  Close(server_fd);
+    if (!is_cacheable) continue;
 
-  // 요청 확인
-  // 요청 헤더 파싱
-  // 서버와 연결
-  // 서버로 요청 포워딩
-  // 응답을 클라이언트로 보내기
-};
+    // 캐시 버퍼 채우기
+    if (cache_size + n < MAX_OBJECT_SIZE)
+      memcpy(cache_buf + cache_size, request_buf, n);
+    else
+      is_cacheable = 0;
+    cache_size += n;
+  }
 
-// 캐시 구조
-typedef struct {
-  char uri[MAXLINE];
-  char obj[MAX_OBJECT_SIZE];
-  int size;
-  __time_t last_used;
-} cache_block;
-
-cache_block cache[MAX_CACHE_SIZE];  // TODO: 동적할당
-
-// LRU
-void evict_lru() {}
-
-// lock 보호
-// pthread_rwlock_t cache_lock;
-// pthread_rwlock_init(&cache_lock, NULL);
-
-void read_cache(char* uri, char* buf) {
-  // lock
-  // 캐시 검색
-
-  // 캐시 히트 처리
-  // unlock
-};
-
-// 캐시 저장
-void write_cache(char* uri, char* obj, int size) {
-  // lock
-  // 공간 없으면 공간확보
   // 캐시 저장
-  // unlock
+  if (is_cacheable && cache_size < MAX_OBJECT_SIZE)
+    write_cache(client_uri, cache_buf, cache_size);
+
+  Close(server_fd);
 };
 
 void parse_uri(char* uri, char* hostname, char* port, char* path) {
@@ -253,3 +244,92 @@ void read_requesthdrs(rio_t* rio, char* buf, int fd, char* hostname,
   sprintf(buf, "\r\n");  // 헤더 끝
   Rio_writen(fd, buf, strlen(buf));
 }
+
+// 캐시 구조
+typedef struct {
+  char uri[MAXLINE];
+  char obj[MAX_OBJECT_SIZE];
+  int size;
+  time_t last_used;
+  int valid;  // 빈 슬롯 여부 (1: 사용중)
+} cache_block;
+
+typedef struct {
+  cache_block blocks[CACHE_BLOCK_COUNT];  // TODO: 동적할당
+  pthread_mutex_t lock;
+} cache_t;
+
+cache_t cache;
+
+void cache_init() {
+  pthread_mutex_init(&cache.lock, NULL);
+  for (int i = 0; i < CACHE_BLOCK_COUNT; i++) {
+    cache.blocks[i].valid = 0;
+    cache.blocks[i].size = 0;
+    cache.blocks[i].last_used = 0;
+  }
+}
+
+// LRU
+int evict_lru() {
+  int target = -1;
+  time_t oldest = time(NULL);
+
+  for (int i = 0; i < CACHE_BLOCK_COUNT; i++) {
+    if (!cache.blocks[i].valid) {
+      target = i;
+      break;
+    }
+
+    // 공간 없으면 공간확보
+    if (cache.blocks[i].last_used < oldest) {
+      oldest = cache.blocks[i].last_used;
+      target = i;
+    }
+  }
+
+  return target;
+}
+
+int read_cache(char* uri, char* buf) {
+  // lock
+  pthread_mutex_lock(&cache.lock);
+
+  // 캐시 검색
+  for (int i = 0; i < CACHE_BLOCK_COUNT; i++) {
+    // 찾았을 경우
+    if (cache.blocks[i].valid && strcmp(uri, cache.blocks[i].uri) == 0) {
+      memcpy(buf, cache.blocks[i].obj, cache.blocks[i].size);
+      cache.blocks[i].last_used = time(NULL);
+      pthread_mutex_unlock(&cache.lock);  // unlock
+      printf("[HIT] %s (%d bytes)\n", uri,
+             cache.blocks[i].size);  // 캐시 히트 처리
+      return cache.blocks[i].size;
+    }
+  }
+
+  // 못 찾았을 경우
+  pthread_mutex_unlock(&cache.lock);  // unlock
+  printf("[MISS] %s\n", uri);         // 캐시 미스 처리
+  return 0;
+};
+
+// 캐시 저장
+void write_cache(char* uri, char* obj, int size) {
+  if (size > MAX_OBJECT_SIZE) return;  // 콘텐츠 용량 크면 캐싱 안 함
+
+  // lock
+  pthread_mutex_lock(&cache.lock);
+
+  int target = evict_lru();
+
+  // 캐시 저장
+  cache.blocks[target].valid = 1;
+  strcpy(cache.blocks[target].uri, uri);
+  memcpy(cache.blocks[target].obj, obj, size);
+  cache.blocks[target].size = size;
+  cache.blocks[target].last_used = time(NULL);
+
+  pthread_mutex_unlock(&cache.lock);  // unlock
+  printf("[STORE] %s (%d bytes)\n", uri, size);
+};
