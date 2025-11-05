@@ -3,8 +3,8 @@
 #include "csapp.h"
 
 void evict_lru();
-void read_cache(char uri, char buf);
-void write_cache(char uri, char obj, int size);
+void read_cache(char* uri, char* buf);
+void write_cache(char* uri, char* obj, int size);
 void* thread(void* vargp);
 void doit(int fd);
 void parse_uri(char* uri, char* hostname, char* port, char* path);
@@ -107,7 +107,7 @@ void doit(int client_fd) {
   char server_port[10];
   int server_fd = Open_clientfd(client_hostname, client_port);
   if (server_fd < 0) {
-    client_error(server_fd, client_method, "502", "Bad Gateway",
+    client_error(client_fd, client_method, "502", "Bad Gateway",
                  "Failure : proxy -> server");
     return;
   }
@@ -141,7 +141,7 @@ typedef struct {
   __time_t last_used;
 } cache_block;
 
-cache_block cache[MAX_CACHE_SIZE];
+cache_block cache[MAX_CACHE_SIZE];  // TODO: 동적할당
 
 // LRU
 void evict_lru() {}
@@ -150,7 +150,7 @@ void evict_lru() {}
 // pthread_rwlock_t cache_lock;
 // pthread_rwlock_init(&cache_lock, NULL);
 
-void read_cache(char uri, char buf) {
+void read_cache(char* uri, char* buf) {
   // lock
   // 캐시 검색
 
@@ -159,7 +159,7 @@ void read_cache(char uri, char buf) {
 };
 
 // 캐시 저장
-void write_cache(char uri, char obj, int size) {
+void write_cache(char* uri, char* obj, int size) {
   // lock
   // 공간 없으면 공간확보
   // 캐시 저장
@@ -168,13 +168,16 @@ void write_cache(char uri, char obj, int size) {
 
 void parse_uri(char* uri, char* hostname, char* port, char* path) {
   char *hostbegin, *hostend, *pathbegin, *portbegin;
+  char temp_uri[MAXLINE];
   *port = '\0';
 
+  strcpy(temp_uri, uri);
+
   // "http://" 건너뛰기
-  if (strncasecmp(uri, "http://", 7) == 0)
-    hostbegin = uri + 7;
+  if (strncasecmp(temp_uri, "http://", 7) == 0)
+    hostbegin = temp_uri + 7;
   else
-    hostbegin = uri;
+    hostbegin = temp_uri;
 
   // path
   pathbegin = strchr(hostbegin, '/');
@@ -241,7 +244,7 @@ void read_requesthdrs(rio_t* rio, char* buf, int fd, char* hostname,
   // 필수 헤더
   sprintf(buf, "Host: %s\r\n", hostname);
   Rio_writen(fd, buf, strlen(buf));
-  sprintf(buf, "User-Agent: %s\r\n", user_agent_hdr);
+  sprintf(buf, "%s", user_agent_hdr);
   Rio_writen(fd, buf, strlen(buf));
   sprintf(buf, "Connection: close\r\n");
   Rio_writen(fd, buf, strlen(buf));
